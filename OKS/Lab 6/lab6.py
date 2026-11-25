@@ -16,7 +16,7 @@ import serial.tools.list_ports
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QGridLayout, QVBoxLayout,
     QHBoxLayout, QLabel, QComboBox, QTextEdit,
-    QMessageBox, QGroupBox, QCheckBox, QPushButton
+    QMessageBox, QGroupBox, QCheckBox
 )
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QTextCursor
@@ -600,15 +600,10 @@ class ComPortApp(QMainWindow):
         self.tcp_nondet_checkbox.setEnabled(False)
         self.tcp_checkbox.toggled.connect(self.on_tcp_toggled)
 
-        self.close_connection_button = QPushButton("Закрыть соединение")
-        self.close_connection_button.setEnabled(False)
-        self.close_connection_button.clicked.connect(self.tcp_close_connection)
-
         check_layout.addWidget(self.error_checkbox)
         check_layout.addWidget(self.csma_checkbox)
         check_layout.addWidget(self.tcp_checkbox)
         check_layout.addWidget(self.tcp_nondet_checkbox)
-        check_layout.addWidget(self.close_connection_button)
         ctrl_layout.addLayout(port_layout)
         ctrl_layout.addLayout(check_layout)
         control_group.setLayout(ctrl_layout)
@@ -674,7 +669,6 @@ class ComPortApp(QMainWindow):
             self.tcp_nondet_checkbox.setEnabled(False)
             self.error_checkbox.setEnabled(True)
             self.csma_checkbox.setEnabled(True)
-        self.close_connection_button.setEnabled(checked)
         self.reset_tcp_state()
 
     def reset_tcp_state(self):
@@ -798,6 +792,8 @@ class ComPortApp(QMainWindow):
         if self.tcp_checkbox.isChecked():
             # Новая буферизация TCP: данные накапливаются до формирования кадров.
             self.tcp_send_buffer.extend(encoded)
+            # Закрытие после подтверждения всех отправленных данных.
+            self.tcp_close_after_flush = True
             self.tcp_start_connection()
             self.tcp_process()
             return
@@ -1162,7 +1158,7 @@ class ComPortApp(QMainWindow):
 
     def tcp_process(self):
         # Основная передача: по одному сегменту за раз («маятником»).
-        if self.tcp_state != 'ESTABLISHED':
+        if self.tcp_state not in ('ESTABLISHED', 'CLOSE_WAIT'):
             return
         if (self.tcp_close_after_flush
                 and not self.tcp_send_buffer
@@ -1292,8 +1288,8 @@ class ComPortApp(QMainWindow):
     def tcp_on_fin(self):
         if self.tcp_state == 'ESTABLISHED':
             self.tcp_set_state('CLOSE_WAIT')
-            if not self.tcp_send_buffer and not self.tcp_has_unacked_data():
-                self.tcp_send_fin()
+            self.tcp_close_after_flush = True
+            self.tcp_process()
         elif self.tcp_state in ('FIN_WAIT_1', 'FIN_WAIT_2'):
             self.tcp_set_state('TIME_WAIT')
             self.tcp_timewait_timer.start(TCP_TIME_WAIT_MS)
@@ -1374,15 +1370,6 @@ class ComPortApp(QMainWindow):
 
     def tcp_on_timewait_timeout(self):
         self.tcp_set_state('CLOSED')
-
-    def tcp_close_connection(self):
-        if not self.tcp_checkbox.isChecked() or not self.serial.is_open:
-            return
-        if self.tcp_state != 'ESTABLISHED':
-            self.show_error('TCP: соединение не установлено.')
-            return
-        self.tcp_close_after_flush = True
-        self.tcp_process()
 
     # ========================================================
     # ОТОБРАЖЕНИЕ КАДРА

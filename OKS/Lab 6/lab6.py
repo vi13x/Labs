@@ -553,7 +553,7 @@ class ComPortApp(QMainWindow):
         self.init_ui()
 
     def init_ui(self):
-        self.setWindowTitle("COM-порт Мессенджер_1 (ЛР6)")
+        self.setWindowTitle("COM-порт Мессенджер_1")
         self.resize(560, 480)
         self.setStyleSheet("QWidget { font-size: 14px; }")
 
@@ -579,24 +579,23 @@ class ComPortApp(QMainWindow):
         self.baudrate_combo.setCurrentText("9600")
         self.baudrate_combo.currentTextChanged.connect(self.update_baudrate)
 
-        # Чекбокс с алгоритмом расположен сверху справа, как в ЛР4.
-        self.tcp_checkbox = QCheckBox("TCP (Fast Retransmit)")
-        self.tcp_checkbox.setToolTip("Включение алгоритма TCP")
-        self.tcp_checkbox.toggled.connect(self.on_tcp_toggled)
-
         port_layout.addWidget(QLabel("COM-порт:"))
         port_layout.addWidget(self.port_combo)
         port_layout.addWidget(QLabel("Скорость:"))
         port_layout.addWidget(self.baudrate_combo)
-        port_layout.addStretch()
-        port_layout.addWidget(self.tcp_checkbox)
 
+        # Как в ЛР4: эмуляция ошибок в той же строке, CSMA/CD — сверху справа.
         self.error_checkbox = QCheckBox("Эмуляция ошибок (10%)")
         self.error_checkbox.setChecked(False)
+        port_layout.addWidget(self.error_checkbox)
+
         self.csma_checkbox = QCheckBox("CSMA/CD")
         self.csma_checkbox.setToolTip("Эмуляция доступа к моноканалу")
 
-        # Новый переключатель ЛР6 — эмуляция недетерминированности СПД.
+        # Новые переключатели ЛР6 добавляются в ту же группу отдельной строкой.
+        self.tcp_checkbox = QCheckBox("TCP (Fast Retransmit)")
+        self.tcp_checkbox.setToolTip("Включение алгоритма TCP")
+        self.tcp_checkbox.toggled.connect(self.on_tcp_toggled)
         self.tcp_nondet_checkbox = QCheckBox("Недетерминированность СПД")
         self.tcp_nondet_checkbox.setToolTip(
             "Потеря одного случайного сегмента 10%, "
@@ -604,13 +603,24 @@ class ComPortApp(QMainWindow):
         )
         self.tcp_nondet_checkbox.setEnabled(False)
 
-        check_layout.addWidget(self.error_checkbox)
-        check_layout.addWidget(self.csma_checkbox)
+        check_layout.addWidget(self.tcp_checkbox)
         check_layout.addWidget(self.tcp_nondet_checkbox)
         ctrl_layout.addLayout(port_layout)
         ctrl_layout.addLayout(check_layout)
         control_group.setLayout(ctrl_layout)
-        layout.addWidget(control_group)
+
+        # Переключатель занимает свободное место справа в заголовке группы,
+        # как в ЛР4. Размеры окон ввода и вывода не меняются.
+        control_area = QWidget()
+        control_layout = QGridLayout(control_area)
+        control_layout.setContentsMargins(0, 0, 0, 0)
+        control_layout.addWidget(control_group, 0, 0)
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 10, 0)
+        header_layout.addStretch()
+        header_layout.addWidget(self.csma_checkbox, alignment=Qt.AlignmentFlag.AlignTop)
+        control_layout.addLayout(header_layout, 0, 0)
+        layout.addWidget(control_area)
 
         layout.addWidget(QLabel("Окно ввода:"))
         self.input_field = CharTextEdit()

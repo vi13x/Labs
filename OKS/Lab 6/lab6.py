@@ -553,7 +553,7 @@ class ComPortApp(QMainWindow):
         self.init_ui()
 
     def init_ui(self):
-        self.setWindowTitle("COM-порт Мессенджер_1")
+        self.setWindowTitle("COM-порт Мессенджер_1 (ЛР6)")
         self.resize(560, 480)
         self.setStyleSheet("QWidget { font-size: 14px; }")
 
@@ -579,30 +579,33 @@ class ComPortApp(QMainWindow):
         self.baudrate_combo.setCurrentText("9600")
         self.baudrate_combo.currentTextChanged.connect(self.update_baudrate)
 
+        # Чекбокс с алгоритмом расположен сверху справа, как в ЛР4.
+        self.tcp_checkbox = QCheckBox("TCP (Fast Retransmit)")
+        self.tcp_checkbox.setToolTip("Включение алгоритма TCP")
+        self.tcp_checkbox.toggled.connect(self.on_tcp_toggled)
+
         port_layout.addWidget(QLabel("COM-порт:"))
         port_layout.addWidget(self.port_combo)
         port_layout.addWidget(QLabel("Скорость:"))
         port_layout.addWidget(self.baudrate_combo)
+        port_layout.addStretch()
+        port_layout.addWidget(self.tcp_checkbox)
 
         self.error_checkbox = QCheckBox("Эмуляция ошибок (10%)")
         self.error_checkbox.setChecked(False)
         self.csma_checkbox = QCheckBox("CSMA/CD")
         self.csma_checkbox.setToolTip("Эмуляция доступа к моноканалу")
 
-        # Два новых переключателя ЛР6.
-        self.tcp_checkbox = QCheckBox("TCP (Fast Retransmit)")
-        self.tcp_checkbox.setToolTip("Включение алгоритма TCP")
+        # Новый переключатель ЛР6 — эмуляция недетерминированности СПД.
         self.tcp_nondet_checkbox = QCheckBox("Недетерминированность СПД")
         self.tcp_nondet_checkbox.setToolTip(
             "Потеря одного случайного сегмента 10%, "
             "перепутывание двух случайных сегментов 40%"
         )
         self.tcp_nondet_checkbox.setEnabled(False)
-        self.tcp_checkbox.toggled.connect(self.on_tcp_toggled)
 
         check_layout.addWidget(self.error_checkbox)
         check_layout.addWidget(self.csma_checkbox)
-        check_layout.addWidget(self.tcp_checkbox)
         check_layout.addWidget(self.tcp_nondet_checkbox)
         ctrl_layout.addLayout(port_layout)
         ctrl_layout.addLayout(check_layout)
@@ -1052,7 +1055,7 @@ class ComPortApp(QMainWindow):
         self.tcp_state_label.setText(
             f'TCP: {self.tcp_state} '
             f'SN={self.tcp_snd_nxt:08b} AN={self.tcp_rcv_nxt:08b} '
-            f'неподтв.={len(self.tcp_unacked)}'
+            f'неподтв.={len(self.tcp_unacked):08b}'
         )
 
     def tcp_log_segment(self, segment: TcpSegment):

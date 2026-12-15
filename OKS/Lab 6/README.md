@@ -14,8 +14,8 @@
 
 ### Дима Лучезарный
 
-- В `ComPortApp.send_data` и `ComPortApp.tcp_poll` разобрать запуск обмена при накоплении 128 байт. В `TcpConnection.open_active` и `TcpConnection.on_segment` показать рукопожатие.
-- В `TcpConnection.reserve_data` показать установку FIN на последнем сегменте с данными. В `TcpConnection._emit` разобрать отправку отдельного FIN, когда у стороны нет своих данных.
+- В `ComPortApp.send_data` и `ComPortApp.tcp_poll` разобрать запуск обмена при накоплении 128 байт. В `TcpConnection.open_active` и `TcpConnection.on_segment` показать рукопожатие. В учебной модели третий ACK повторяет SN первого SYN. Первые данные начинаются с ISN + 1.
+- В `TcpConnection.reserve_data` показать установку FIN на последнем сегменте с данными. В `TcpConnection._emit` разобрать ответ без встречных данных. Приёмник отправляет только ACK с FIN = 0. Сам FIN отдельного номера не занимает.
 - В `TcpConnection._after_ack`, `TcpConnection._maybe_close` и `TcpConnection._close` показать подтверждение FIN и завершение соединения. В `ComPortApp.tcp_tx_done` показать обновление счётчика символов.
 
 ### Настя

@@ -391,7 +391,7 @@ class Segment:
 
     @property
     def seq_len(self) -> int:
-        return len(self.data) + int(self.syn) + int(self.fin)
+        return len(self.data) + int(self.syn)
 
     def flags_byte(self) -> int:
         return ((FLAG_SYN if self.syn else 0)
@@ -407,11 +407,12 @@ class TcpConnection:
     """Один конец соединения (не зависит от Qt и COM-порта).
 
     За ход передаём один сегмент. При наличии данных совмещаем их с ACK.
-    SYN и FIN занимают по одному номеру, чистый ACK номер не занимает.
+    В модели лекции третий ACK повторяет ISN клиента. FIN отмечает
+    конец данных и не увеличивает номер следующего байта.
 
     Номера хранятся как абсолютные счётчики от ISN (SYN = 0, первый байт
     данных = 1), в заголовок уходят по модулю 256 (поле SN/AN — 1 байт).
-    В пути не бывает больше 4 * MSS + 1 номеров, поэтому сравнение однозначно.
+    В пути не бывает больше 4 * MSS байт, поэтому сравнение однозначно.
     """
 
     def __init__(self, send_segment, deliver, tx_done, on_abort, note,
@@ -529,8 +530,9 @@ class TcpConnection:
             self.rto_at = self.now + self.rto_ms
         return seg
 
-    def _send_ack(self):
-        self._transmit(Segment(sn=self.sn_wire(), an=self.an_wire(), ack=True),
+    def _send_ack(self, handshake=False):
+        sn = self.iss if handshake else self.sn_wire()
+        self._transmit(Segment(sn=sn, an=self.an_wire(), ack=True),
                        False)
 
     def _retransmit_first(self):
@@ -571,8 +573,6 @@ class TcpConnection:
             self._transmit(seg, False)
         elif self._can_send_new():
             self._transmit(self.reserve_data(), False)
-        elif self.peer_fin and not self.fin_sent and not self.tx_buf:
-            self._send_seq(fin=True)
         elif need_ack:
             self._send_ack()
 
@@ -612,7 +612,7 @@ class TcpConnection:
             if (an - seg.sn - seg.seq_len) % 256 <= MSS * MAX_FLIGHT_SEGMENTS:
                 self.send_segment(Segment(sn=sn, an=an, ack=True), True)
             return
-        if st == 'LAST_ACK' and seg.syn:
+        if st in ('LAST_ACK', 'FIN_WAIT_1') and seg.syn and not seg.ack:
             self._retransmit_first()
             return
 
@@ -637,7 +637,7 @@ class TcpConnection:
                 self.state = 'ESTABLISHED'
                 self.established = True
                 self.retries = 0
-                self._send_ack()
+                self._send_ack(handshake=True)
             elif seg.syn:                                 # одновременное открытие
                 self.irs = seg.sn
                 self.rcv_nxt = 1
@@ -655,15 +655,18 @@ class TcpConnection:
             if self.state == 'SYN_RCVD':
                 return
             if seg.syn:
-                self._send_ack()
+                self._send_ack(handshake=True)
                 return
             self._handle(seg, force_reply=True)           # ответ на 3-й шаг
+            return
+        if seg.syn and seg.ack and seg.sn == self.irs and seg.an == (self.iss + 1) % 256:
+            self._send_ack(handshake=True)
             return
         self._handle(seg)
 
     def _handle(self, seg: Segment, force_reply=False):
         self._handle_inner(seg, force_reply)
-        self._maybe_close()
+        self._maybe_close(seg)
 
     def _handle_inner(self, seg: Segment, force_reply=False):
         ack_result = self._process_ack(seg) if seg.ack else 'none'
@@ -756,15 +759,17 @@ class TcpConnection:
         self.rcv_nxt += len(data)
         if fin:
             self.peer_fin = True
-            self.rcv_nxt += 1
 
     # ---------------- завершение ----------------
-    def _maybe_close(self):
-        """Закрытие после ответного сегмента: свои данные (и FIN) подтверждены,
-        данные пира получены до его FIN."""
+    def _maybe_close(self, seg):
+        """Без встречных данных обмен завершается чистым ACK на последний блок."""
         if self.state in ('CLOSED', 'SYN_SENT', 'SYN_RCVD'):
             return
-        if self.fin_acked and self.peer_fin:
+        # При перестановке даже пустой ACK может иметь SN за границей
+        # пропуска. Тогда ждём недостающие данные и FIN другой стороны.
+        peer_empty = (seg.ack and not seg.data and not seg.syn and not seg.fin
+                      and self.rcv_nxt == 1 and not self.ooo and seg.sn == self.an_wire())
+        if (not self.tx_buf or self.fin_acked) and (self.peer_fin or peer_empty):
             self.last_ack = self.sn_wire(), self.an_wire()
             self._close()
 

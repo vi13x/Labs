@@ -928,16 +928,11 @@ class ComPortApp(QMainWindow):
         status_layout.addWidget(self.frame_state)
 
         # Информация о соединении в динамике (видна только при включённом TCP).
-        self.tcp_state_label = QLabel()
-        self.tcp_state_label.setStyleSheet("font-weight: bold;")
-        self.tcp_buffers_label = QLabel()
-        self.tcp_buffers_label.setStyleSheet("font-weight: bold;")
         self.tcp_seg_caption = QLabel("Сегменты (SN,AN,SYN,ACK,FIN):")
         self.tcp_seg_view = QTextEdit()
         self.tcp_seg_view.setReadOnly(True)
         self.tcp_seg_view.setMaximumHeight(110)
-        for widget in (self.tcp_state_label, self.tcp_buffers_label,
-                       self.tcp_seg_caption, self.tcp_seg_view):
+        for widget in (self.tcp_seg_caption, self.tcp_seg_view):
             status_layout.addWidget(widget)
             widget.setVisible(False)
 
@@ -1339,8 +1334,7 @@ class ComPortApp(QMainWindow):
         self.nondet_checkbox.setEnabled(enabled)
         if not enabled:
             self.nondet_checkbox.setChecked(False)
-        for widget in (self.tcp_state_label, self.tcp_buffers_label,
-                       self.tcp_seg_caption, self.tcp_seg_view):
+        for widget in (self.tcp_seg_caption, self.tcp_seg_view):
             widget.setVisible(enabled)
         self.tcp_full_reset()
         if enabled:
@@ -1389,7 +1383,7 @@ class ComPortApp(QMainWindow):
                 tcp.open_active(block, count_chars(block), now)
             tcp.poll(now)
         except Exception as exc:
-            self.tcp_note = f'Ошибка TCP: {exc}'
+            self.show_error(f'Ошибка TCP: {exc}')
         self.refresh_tcp_views()
 
     def tcp_fetch(self):
@@ -1458,7 +1452,7 @@ class ComPortApp(QMainWindow):
         try:
             self.write_bytes(wire)
         except Exception as exc:
-            self.tcp_note = f'Ошибка передачи: {exc}'
+            self.show_error(f'Ошибка передачи: {exc}')
 
     def add_tcp_frame_line(self, body: bytes):
         fields = [
@@ -1474,23 +1468,6 @@ class ComPortApp(QMainWindow):
         self.tcp_view_dirty = True
 
     def refresh_tcp_views(self):
-        tcp = self.tcp
-        state_text = (
-            f'TCP: {tcp.state} SN={tcp.sn_wire():08b} AN={tcp.an_wire():08b} '
-            f'неподтв.={tcp.outstanding():08b}'
-        )
-        if self.tcp_note:
-            state_text += f'   [{self.tcp_note}]'
-        buffers_text = (
-            f'Буфер передачи: {tcp.tx_used()}/{TX_BUFFER_SIZE}, '
-            f'буфер приёма: {tcp.rx_used()}/{RX_BUFFER_SIZE}, '
-            f'в очереди приложения: {count_chars(bytes(self.app_in))} симв.'
-        )
-        if self.tcp_state_label.text() != state_text:
-            self.tcp_state_label.setText(state_text)
-        if self.tcp_buffers_label.text() != buffers_text:
-            self.tcp_buffers_label.setText(buffers_text)
-
         if self.tcp_view_dirty:
             self.tcp_view_dirty = False
             self.tcp_seg_view.setPlainText(' '.join(self.seg_log))

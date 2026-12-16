@@ -14,15 +14,15 @@
 
 ### Дима Лучезарный
 
-- В `ComPortApp.send_data` и `ComPortApp.tcp_poll` разобрать запуск обмена при накоплении 128 байт. В `TcpConnection.open_active` и `TcpConnection.on_segment` показать рукопожатие. В учебной модели третий ACK повторяет SN первого SYN. Первые данные начинаются с ISN + 1.
-- В `TcpConnection.reserve_data` показать установку FIN на последнем сегменте с данными. В `TcpConnection._emit` разобрать ответ без встречных данных. Приёмник отправляет только ACK с FIN = 0. Сам FIN отдельного номера не занимает.
+- В `ComPortApp.send_data` и `ComPortApp.tcp_poll` разобрать запуск обмена при накоплении первых 16 байт без Enter. В `TcpConnection.open_active` и `TcpConnection.on_segment` показать рукопожатие. В учебной модели третий ACK повторяет SN первого SYN. Первые данные начинаются с ISN + 1.
+- В `TcpConnection.reserve_data` показать установку FIN на восьмом сегменте своего подсообщения (128 байт). В `TcpConnection._emit` и `TcpConnection.poll` показать, как приёмник ждёт свои 16 байт и передаёт ACK вместе с ними. После обмена последними сегментами остаётся заключительный ACK. Сам FIN отдельного номера не занимает.
 - В `TcpConnection._after_ack`, `TcpConnection._maybe_close` и `TcpConnection._close` показать подтверждение FIN и завершение соединения. В `ComPortApp.tcp_tx_done` показать обновление счётчика символов.
 
 ### Настя
 
 - В `TcpConnection._reset_connection` показать буферы `tx_buf`, `rx_buf`, очередь неподтверждённых сегментов `unacked` и словарь `ooo` для сегментов, пришедших вне очереди.
-- В `TcpConnection.reserve_data` разобрать выделение порций по 16 байт. В `TcpConnection._accept` и `TcpConnection._consume` показать, как приёмник восстанавливает порядок байтов и передаёт собранные данные в `ComPortApp.tcp_deliver`.
-- В `ComPortApp.tcp_timing` и `TcpConnection.poll` показать расчёт таймаута и повтор без подтверждения.
+- В `ComPortApp.tcp_fetch`, `TcpConnection._fill` и `TcpConnection.reserve_data` разобрать загрузку и выделение порций по 16 байт. В `TcpConnection._accept` и `TcpConnection._consume` показать, как приёмник восстанавливает порядок байтов и передаёт собранные данные в `ComPortApp.tcp_deliver`.
+- В `ComPortApp.tcp_timing` и `TcpConnection.poll` показать расчёт таймаута и повтор при эмуляции потерь. При отключённой эмуляции `ComPortApp.emulate_channel_and_transmit` снимает таймер данных на время ожидания ввода.
 
 ### Влад
 
@@ -34,7 +34,7 @@
 
 - В классе `Segment` разобрать поля SN и AN, методы `Segment.flags_byte` и `Segment.seq_len`. В `ComPortApp.encode_segment` и `ComPortApp.tcp_on_frame` показать запись и чтение заголовка в зарезервированных байтах кадра.
 - В `TcpConnection.sn_wire` и `TcpConnection.an_wire` показать нумерацию по модулю 256. В `TcpConnection._process_ack` разобрать кумулятивное подтверждение и распознавание дубликатов ACK.
-- В `TcpConnection._handle_inner` показать подсчёт трёх дубликатов ACK и вызов `TcpConnection._retransmit_first` до истечения таймера.
+- В `TcpConnection._handle_inner` показать подсчёт трёх повторных подтверждений с одинаковым AN во встречных сегментах и вызов `TcpConnection._retransmit_first` до истечения таймера.
 
 ### Саша Баяк
 

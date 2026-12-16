@@ -437,8 +437,7 @@ class TcpConnection:
     def _reset_connection(self):
         self.tx_buf = bytearray()
         self.tx_chars = 0
-        self.tx_reported = False
-        self.fin_planned = False
+        self.reported_bytes = 0
         self.fin_sent = False
         self.fin_acked = False
         self.unacked = []            # очередь повторов
@@ -446,12 +445,11 @@ class TcpConnection:
         self.ooo = {}                # сегменты, пришедшие не по порядку
         self.dup_acks = 0
         self.retries = 0
-        self.last_tx = 0
         self.rto_at = None
         self.established = False
         self.peer_fin = False
         self.pending = deque()       # оставшиеся ходы после перестановки
-        self.idle_wait = False       # послали служебный сегмент, есть данные: ждём ответ
+        self.my_turn = False
 
     def hard_reset(self):
         self.last_ack = None
@@ -490,27 +488,21 @@ class TcpConnection:
         self.snd_una = self.snd_nxt = self.rcv_nxt = 0
         self.tx_buf.extend(data)
         self.tx_chars = chars
-        self.fin_planned = True
         self.state = 'SYN_SENT'
         self._send_seq(syn=True, ack=False)
 
-    def _can_load(self) -> bool:
-        return (self.state == 'ESTABLISHED' and not self.tx_buf
-                and not self.fin_planned and not self.peer_fin)
+    def _fill(self):
+        # На каждом ходе забираем только полные сегменты текущего подсообщения.
+        while len(self.tx_buf) + MSS <= TX_BUFFER_SIZE:
+            item = self.fetch_data()
+            if not item:
+                break
+            data, chars = item
+            self.tx_buf.extend(data)
+            self.tx_chars += chars
 
-    def _load(self, data: bytes, chars: int):
-        self.tx_buf.extend(data)
-        self.tx_chars = chars
-        self.tx_reported = False
-        self.fin_planned = True
-
-    # ---------------- отправка ----------------
     def _transmit(self, seg: Segment, retransmit: bool):
-        self.last_tx = self.now
-        # Служебный сегмент при наличии неотправленных данных (3-й шаг
-        # рукопожатия, дубликат ACK): ждём ответ, иначе обмен остановится.
-        self.idle_wait = (not seg.data and not seg.syn and not seg.fin
-                          and self._can_send_new())
+        self.my_turn = False
         self.send_segment(seg, retransmit)
 
     def _send_seq(self, **fields):
@@ -554,17 +546,14 @@ class TcpConnection:
 
     def reserve_data(self):
         sent = self.snd_nxt - 1
-        remaining = len(self.tx_buf) - sent
         chunk = bytes(self.tx_buf[sent:sent + MSS])
         # FIN — признак последних данных.
-        return self._reserve(data=chunk, fin=(remaining <= MSS and self.fin_planned))
+        return self._reserve(data=chunk, fin=(sent + len(chunk) == TX_BUFFER_SIZE))
 
-    def _emit(self, need_ack: bool):
-        """Ровно один ответный сегмент: данные с ACK либо служебный ACK."""
-        if self._can_load():
-            item = self.fetch_data()
-            if item:
-                self._load(*item)
+    def _emit(self):
+        """Сохраняем ход до ввода 16 байт. Подтверждение идёт с данными."""
+        self.my_turn = True
+        self._fill()
         while self.pending and self.pending[0].abs < self.snd_una:
             self.pending.popleft()
         if self.pending:
@@ -573,8 +562,10 @@ class TcpConnection:
             self._transmit(seg, False)
         elif self._can_send_new():
             self._transmit(self.reserve_data(), False)
-        elif need_ack:
+        elif self.fin_sent and (self.peer_fin or self.fin_acked):
             self._send_ack()
+        elif self.unacked and (self.fin_sent or len(self.unacked) >= MAX_FLIGHT_SEGMENTS):
+            self._retransmit_first()
 
     # ---------------- таймер ----------------
     def poll(self, now: float):
@@ -591,19 +582,12 @@ class TcpConnection:
             self._retransmit_first()
             self.rto_at = now + self.rto_ms
             return
-        if self.idle_wait and now - self.last_tx >= self.rto_ms:
-            self.retries += 1
-            if self.retries > MAX_RETRIES and not self.established:
-                self._abort()
-                return
-            self.note('Таймаут: нет ответа на служебный сегмент')
-            self.idle_wait = False
-            self._emit(True)
+        if self.my_turn:
+            self._emit()
 
     # ---------------- приём ----------------
     def on_segment(self, seg: Segment, now: float):
         self.now = now
-        self.idle_wait = False
         st = self.state
         # При потере последнего ACK пир может повторить любой сегмент
         # из последнего неподтверждённого окна, даже после нового SYN.
@@ -638,6 +622,7 @@ class TcpConnection:
                 self.established = True
                 self.retries = 0
                 self._send_ack(handshake=True)
+                self._emit()
             elif seg.syn:                                 # одновременное открытие
                 self.irs = seg.sn
                 self.rcv_nxt = 1
@@ -656,42 +641,58 @@ class TcpConnection:
                 return
             if seg.syn:
                 self._send_ack(handshake=True)
+                if self.iss <= self.irs:
+                    self._emit()
                 return
-            self._handle(seg, force_reply=True)           # ответ на 3-й шаг
+            # Если третий ACK потерялся, первый сегмент также подтверждает SYN.
+            if seg.data:
+                self._handle(seg)
+            elif self.tx_buf and self.iss <= self.irs:
+                self._emit()
             return
         if seg.syn and seg.ack and seg.sn == self.irs and seg.an == (self.iss + 1) % 256:
             self._send_ack(handshake=True)
             return
+        if seg.ack and not seg.data and seg.sn == self.irs and self.rcv_nxt == 1:
+            return
         self._handle(seg)
 
-    def _handle(self, seg: Segment, force_reply=False):
-        self._handle_inner(seg, force_reply)
-        self._maybe_close(seg)
+    def _handle(self, seg: Segment):
+        self._handle_inner(seg)
+        self._maybe_close()
 
-    def _handle_inner(self, seg: Segment, force_reply=False):
-        ack_result = self._process_ack(seg) if seg.ack else 'none'
-        if self.state == 'CLOSED':
+    def _handle_inner(self, seg: Segment):
+        if not seg.ack or seg.syn:
             return
-        consumes = bool(seg.data) or seg.fin or seg.syn
-        if consumes and not self._accept(seg):
-            self._send_ack()          # не по порядку / повтор: дубликат ACK
-            return
-        if ack_result == 'dup' and not consumes:
+        ack_result = self._process_ack(seg)
+        if seg.data:
+            off = (seg.sn - self.an_wire()) % 256
+            if off >= RX_BUFFER_SIZE or self.peer_fin or self.rcv_nxt + off in self.ooo:
+                # Повтор из-за таймаута у отправителя не меняет очередь ходов.
+                if ack_result == 'new' and not self.fin_acked:
+                    self._emit()
+                elif self.unacked and not self.my_turn:
+                    self._retransmit_first()
+                elif self.fin_acked:
+                    self._send_ack()
+                return
+            self._accept(seg)
+        if ack_result == 'dup':
             self.dup_acks += 1
             if self.dup_acks >= DUP_ACK_THRESHOLD and self.unacked:
-                # Fast Retransmit: не ждём таймера
                 self.dup_acks = 0
                 self.note(f'Fast Retransmit: повтор SN={self.unacked[0].sn:08b}')
                 self._retransmit_first()
                 self.rto_at = self.now + self.rto_ms
                 return
-        self._emit(consumes or force_reply)
+        if seg.data or (self.peer_fin and not self.fin_acked):
+            self._emit()
 
     def _process_ack(self, seg: Segment) -> str:
         delta = (seg.an - (self.iss + self.snd_una)) % 256
         outstanding = self.snd_nxt - self.snd_una
         if delta == 0:
-            if self.unacked and not seg.data and not seg.fin and not seg.syn:
+            if self.unacked and not seg.syn:
                 return 'dup'
             return 'none'
         if delta > outstanding or not any(
@@ -710,10 +711,10 @@ class TcpConnection:
         if self.state == 'SYN_RCVD' and self.snd_una >= 1:
             self.state = 'ESTABLISHED'
             self.established = True
-        if (self.tx_buf and not self.tx_reported
-                and self.snd_una - 1 >= len(self.tx_buf)):
-            self.tx_reported = True
-            self.tx_done(self.tx_chars)
+        confirmed = min(len(self.tx_buf), self.snd_una - 1)
+        if confirmed > self.reported_bytes:
+            self.tx_done(count_chars(self.tx_buf[self.reported_bytes:confirmed]))
+            self.reported_bytes = confirmed
         if self.fin_sent and not self.unacked:
             self.fin_acked = True                       # FIN подтверждён
         self._refresh_state()
@@ -742,10 +743,9 @@ class TcpConnection:
                 data, fin = self.ooo.pop(self.rcv_nxt)
                 self._consume(data, fin)
             self._refresh_state()
-            if self.peer_fin or len(self.rx_buf) >= RX_BUFFER_SIZE:
-                if self.rx_buf:
-                    self.deliver(bytes(self.rx_buf))
-                    self.rx_buf.clear()
+            if self.rx_buf:
+                self.deliver(bytes(self.rx_buf))
+                self.rx_buf.clear()
             return True
         if off < RX_BUFFER_SIZE:                  # впереди: запоминаем
             key = self.rcv_nxt + off
@@ -761,15 +761,9 @@ class TcpConnection:
             self.peer_fin = True
 
     # ---------------- завершение ----------------
-    def _maybe_close(self, seg):
-        """Без встречных данных обмен завершается чистым ACK на последний блок."""
-        if self.state in ('CLOSED', 'SYN_SENT', 'SYN_RCVD'):
-            return
-        # При перестановке даже пустой ACK может иметь SN за границей
-        # пропуска. Тогда ждём недостающие данные и FIN другой стороны.
-        peer_empty = (seg.ack and not seg.data and not seg.syn and not seg.fin
-                      and self.rcv_nxt == 1 and not self.ooo and seg.sn == self.an_wire())
-        if (not self.tx_buf or self.fin_acked) and (self.peer_fin or peer_empty):
+    def _maybe_close(self):
+        """Обе стороны передали по 128 байт и подтвердили последний сегмент."""
+        if self.fin_acked and self.peer_fin:
             self.last_ack = self.sn_wire(), self.an_wire()
             self._close()
 
@@ -782,7 +776,7 @@ class TcpConnection:
 
     def _abort(self):
         data, chars = bytes(self.tx_buf), self.tx_chars
-        pending = bool(self.tx_buf) and not self.tx_reported
+        pending = bool(self.tx_buf) and not self.reported_bytes
         established = self.established
         self.note('Соединение разорвано: нет ответа')
         self._close(deliver_rest=False)
@@ -830,7 +824,7 @@ class ComPortApp(QMainWindow):
         self.rx_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
         # --- ЛР6 (TCP) ---
-        # Введённые символы ждут здесь, пока не наберётся подсообщение 128 байт.
+        # Введённые символы ждут здесь, пока не наберётся сегмент 16 байт.
         self.app_in = bytearray()
         self.seg_log = []              # все переданные сегменты (накапливаются)
         self.tcp_frame_lines = []      # строки отправленных кадров
@@ -1062,7 +1056,7 @@ class ComPortApp(QMainWindow):
             self.show_error(f'Ошибка передачи: {exc}')
             return
 
-        # ЛР6: при включённом TCP символы копятся до подсообщения в 128 байт,
+        # ЛР6: при включённом TCP символы копятся до сегмента в 16 байт,
         # дальше работает TCP-процесс (tcp_poll).
         if self.tcp_checkbox.isChecked():
             self.app_in.extend(encoded)
@@ -1380,11 +1374,11 @@ class ComPortApp(QMainWindow):
             now = time.monotonic() * 1000
             self.tcp_timing()
             tcp = self.tcp
-            if (len(self.app_in) >= TX_BUFFER_SIZE and tcp.state == 'CLOSED'
+            if (len(self.app_in) >= MSS and tcp.state == 'CLOSED'
                     and now >= self.tcp_block_until):
                 # Первым данные появились у нас — мы клиент, открываем соединение.
-                block = bytes(self.app_in[:TX_BUFFER_SIZE])
-                del self.app_in[:TX_BUFFER_SIZE]
+                block = bytes(self.app_in[:MSS])
+                del self.app_in[:MSS]
                 tcp.open_active(block, count_chars(block), now)
             tcp.poll(now)
         except Exception as exc:
@@ -1392,11 +1386,11 @@ class ComPortApp(QMainWindow):
         self.refresh_tcp_views()
 
     def tcp_fetch(self):
-        """Сервер забирает своё подсообщение в момент, когда формирует ответ."""
-        if len(self.app_in) < TX_BUFFER_SIZE:
+        """Забираем один готовый сегмент из очереди приложения."""
+        if len(self.app_in) < MSS:
             return None
-        block = bytes(self.app_in[:TX_BUFFER_SIZE])
-        del self.app_in[:TX_BUFFER_SIZE]
+        block = bytes(self.app_in[:MSS])
+        del self.app_in[:MSS]
         return block, count_chars(block)
 
     def tcp_tx_done(self, chars: int):
@@ -1449,6 +1443,10 @@ class ComPortApp(QMainWindow):
             seg = other
             body, wire = self.encode_segment(seg)
 
+        # На исправном канале пауза до ответа может быть любой длины.
+        # При включённой эмуляции потерь сохраняем таймер восстановления.
+        if seg.data and not enabled:
+            tcp.rto_at = None
         self.seg_log.append(seg.log_text())
         self.add_tcp_frame_line(body)
         if enabled and random.random() < TCP_LOSS_PROBABILITY:

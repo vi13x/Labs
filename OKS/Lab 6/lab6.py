@@ -596,6 +596,17 @@ class TcpConnection:
         self.rto_at = self.now + self.rto_ms
         return self.ahead
 
+    # Влад — эмулятор отбросил кадр до записи в порт, ход не израсходован.
+    def on_channel_drop(self, seg, retransmit):
+        if not seg.data or retransmit:
+            return
+        # Номер потерянного сегмента остаётся в unacked. Не имитируем ACK
+        # и не меняем срок повтора первого неподтверждённого сегмента.
+        if self.ahead is seg:
+            self.ahead = None
+        if self.pending or (not self.fin_sent and len(self.unacked) < MAX_FLIGHT_SEGMENTS):
+            self.my_turn = True
+
     # Дима — чередование передачи данных и подтверждений
     def _emit(self):
         """Сохраняем ход до ввода 16 байт. Подтверждение идёт с данными."""
@@ -1538,9 +1549,9 @@ class ComPortApp(QMainWindow):
             self.tcp_note = f'СПД: перестановка SN={tcp.pending[-1].sn:08b} и {seg.sn:08b}'
 
         # Настя — управление таймером при отключённой эмуляции
-        # На исправном канале пауза до ответа может быть любой длины.
-        # При включённой эмуляции потерь сохраняем таймер восстановления.
-        if seg.data and not enabled:
+        # При ручном вводе без эмуляции не ограничиваем время ответа.
+        # Подтверждение FIN может потеряться на другой станции.
+        if seg.data and not enabled and not seg.fin:
             tcp.rto_at = None
         # Саша Баяк — запись сегмента и кадра в журнал
         self.seg_log.append(seg.log_text())
@@ -1548,6 +1559,7 @@ class ComPortApp(QMainWindow):
         # Влад — проверка потери и запись кадра в COM-порт
         if enabled and random.random() < TCP_LOSS_PROBABILITY:
             self.tcp_note = f'СПД: потеря SN={seg.sn:08b}'
+            tcp.on_channel_drop(seg, retransmit)
             return
         try:
             self.write_bytes(wire)

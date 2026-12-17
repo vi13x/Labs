@@ -422,7 +422,7 @@ class TcpConnection:
     В пути не бывает больше 4 * MSS байт, поэтому сравнение однозначно.
     """
 
-    # Дима Лучезарный — начальное состояние TCP и связь с приложением
+    # Дима — начальное состояние TCP и связь с приложением
     def __init__(self, send_segment, deliver, tx_done, on_abort, note,
                  fetch_data):
         self.send_segment = send_segment   # (Segment, retransmit: bool)
@@ -442,7 +442,7 @@ class TcpConnection:
         self.last_ack = None
         self._reset_connection()
 
-    # Дима Лучезарный — сброс состояния перед новым соединением
+    # Дима — сброс состояния перед новым соединением
     def _reset_connection(self):
         # Настя — буфер передаваемых данных
         self.tx_buf = bytearray()
@@ -465,7 +465,7 @@ class TcpConnection:
         self.ahead = None            # отправлен раньше удержанного, ждём ответа
         self.my_turn = False
 
-    # Дима Лучезарный — полный сброс соединения и нумерации
+    # Дима — полный сброс соединения и нумерации
     def hard_reset(self):
         self.last_ack = None
         self.state = 'CLOSED'
@@ -501,7 +501,7 @@ class TcpConnection:
         return len(self.rx_buf) + sum(len(d) for d, _ in self.ooo.values())
 
     # ---------------- открытие и загрузка данных ----------------
-    # Дима Лучезарный — активное открытие соединения
+    # Дима — активное открытие соединения
     def open_active(self, data: bytes, chars: int, now: float):
         """Клиент: у нас первыми появились данные — открываем соединение."""
         self.now = now
@@ -525,13 +525,13 @@ class TcpConnection:
             self.tx_buf.extend(data)
             self.tx_chars += chars
 
-    # Дима Лучезарный — передача хода другой стороне
+    # Дима — передача хода другой стороне
     def _transmit(self, seg: Segment, retransmit: bool):
         if self.held is None:
             self.my_turn = False
         self.send_segment(seg, retransmit)
 
-    # Дима Лучезарный — отправка сегмента с учётом его номера
+    # Дима — отправка сегмента с учётом его номера
     def _send_seq(self, **fields):
         self._transmit(self._reserve(**fields), False)
 
@@ -550,7 +550,7 @@ class TcpConnection:
             self.rto_at = self.now + self.rto_ms
         return seg
 
-    # Дима Лучезарный — подтверждение при рукопожатии и закрытии
+    # Дима — подтверждение при рукопожатии и закрытии
     def _send_ack(self, handshake=False):
         sn = self.iss if handshake else self.sn_wire()
         self._transmit(Segment(sn=sn, an=self.an_wire(), ack=True),
@@ -576,7 +576,7 @@ class TcpConnection:
             return False
         return len(self.tx_buf) - (self.snd_nxt - 1) > 0
 
-    # Настя — выделение 16 байт, Дима Лучезарный — FIN на последнем сегменте
+    # Настя — выделение 16 байт, Дима — FIN на последнем сегменте
     def reserve_data(self):
         sent = self.snd_nxt - 1
         chunk = bytes(self.tx_buf[sent:sent + MSS])
@@ -596,7 +596,7 @@ class TcpConnection:
         self.rto_at = self.now + self.rto_ms
         return self.ahead
 
-    # Дима Лучезарный — чередование передачи данных и подтверждений
+    # Дима — чередование передачи данных и подтверждений
     def _emit(self):
         """Сохраняем ход до ввода 16 байт. Подтверждение идёт с данными."""
         self.my_turn = True
@@ -627,7 +627,7 @@ class TcpConnection:
             return
         if self.unacked and self.rto_at is not None and now >= self.rto_at:
             self.retries += 1
-            # Дима Лучезарный — прекращение неудачного рукопожатия
+            # Дима — прекращение неудачного рукопожатия
             if self.retries > MAX_RETRIES and not self.established:
                 self._abort()
                 return
@@ -636,12 +636,12 @@ class TcpConnection:
             self._retransmit_first()
             self.rto_at = now + self.rto_ms
             return
-        # Дима Лучезарный — ожидание данных для ответного хода
+        # Дима — ожидание данных для ответного хода
         if self.my_turn:
             self._emit()
 
     # ---------------- приём ----------------
-    # Дима Лучезарный — рукопожатие, одновременное открытие и повтор последнего ACK
+    # Дима — рукопожатие, одновременное открытие и повтор последнего ACK
     def on_segment(self, seg: Segment, now: float):
         self.now = now
         st = self.state
@@ -713,12 +713,12 @@ class TcpConnection:
             return
         self._handle(seg)
 
-    # Дима Лучезарный — проверка завершения обмена после приёма
+    # Дима — проверка завершения обмена после приёма
     def _handle(self, seg: Segment):
         self._handle_inner(seg)
         self._maybe_close()
 
-    # Дима Лучезарный — обработка входящего сегмента и выбор ответа
+    # Дима — обработка входящего сегмента и выбор ответа
     def _handle_inner(self, seg: Segment):
         if not seg.ack or seg.syn:
             return
@@ -773,7 +773,7 @@ class TcpConnection:
         self._after_ack()
         return 'new'
 
-    # Дима Лучезарный — обновление счётчика символов и подтверждение FIN
+    # Дима — обновление счётчика символов и подтверждение FIN
     def _after_ack(self):
         if self.state == 'SYN_RCVD' and self.snd_una >= 1:
             self.state = 'ESTABLISHED'
@@ -786,7 +786,7 @@ class TcpConnection:
             self.fin_acked = True                       # FIN подтверждён
         self._refresh_state()
 
-    # Дима Лучезарный — переходы между состояниями соединения
+    # Дима — переходы между состояниями соединения
     def _refresh_state(self):
         if self.state in ('CLOSED', 'SYN_SENT', 'SYN_RCVD'):
             return
@@ -831,14 +831,14 @@ class TcpConnection:
             self.peer_fin = True
 
     # ---------------- завершение ----------------
-    # Дима Лучезарный — проверка условий закрытия
+    # Дима — проверка условий закрытия
     def _maybe_close(self):
         """Обе стороны передали по 128 байт и подтвердили последний сегмент."""
         if self.fin_acked and self.peer_fin:
             self.last_ack = self.sn_wire(), self.an_wire()
             self._close()
 
-    # Дима Лучезарный — завершение обмена и очистка состояния
+    # Дима — завершение обмена и очистка состояния
     def _close(self, deliver_rest=True):
         if deliver_rest and self.rx_buf:
             self.deliver(bytes(self.rx_buf))
@@ -846,7 +846,7 @@ class TcpConnection:
         self.snd_una = self.snd_nxt
         self._reset_connection()
 
-    # Дима Лучезарный — прерывание попытки соединения
+    # Дима — прерывание попытки соединения
     def _abort(self):
         data, chars = bytes(self.tx_buf), self.tx_chars
         pending = bool(self.tx_buf) and not self.reported_bytes
@@ -862,7 +862,7 @@ class TcpConnection:
 # ОСНОВНОЕ ПРИЛОЖЕНИЕ
 # ============================================================
 
-# Дима Лучезарный — подсчёт символов UTF-8 по начальным байтам
+# Дима — подсчёт символов UTF-8 по начальным байтам
 def count_chars(data: bytes) -> int:
     # У каждого символа UTF-8 ровно один байт с префиксом, отличным от 10.
     return sum(byte & 0xC0 != 0x80 for byte in data)
@@ -905,7 +905,7 @@ class ComPortApp(QMainWindow):
         self.tcp_note = ''
         self.tcp_view_dirty = False
         self.tcp_block_until = 0
-        # Дима Лучезарный — подключение TCP-процесса к приложению
+        # Дима — подключение TCP-процесса к приложению
         self.tcp = TcpConnection(
             send_segment=self.tcp_send_segment,
             deliver=self.tcp_deliver,
@@ -1124,7 +1124,7 @@ class ComPortApp(QMainWindow):
     # ПЕРЕДАЧА ДАННЫХ (ЛР3/ЛР4)
     # ========================================================
 
-    # Дима Лучезарный — обработка ввода в режиме TCP
+    # Дима — обработка ввода в режиме TCP
     def send_data(self, char: str):
         if not self.serial.is_open:
             self.show_error('Сначала выберите COM-порт.')
@@ -1427,7 +1427,7 @@ class ComPortApp(QMainWindow):
                 "Контрольная_сумма FCS"
             )
 
-    # Дима Лучезарный — сброс соединения и очереди при смене режима
+    # Дима — сброс соединения и очереди при смене режима
     def tcp_full_reset(self):
         self.tcp.hard_reset()
         self.rx_decoder.reset()
@@ -1449,7 +1449,7 @@ class ComPortApp(QMainWindow):
         rtt = 2 * frame_ms + 100
         self.tcp.handshake_rto_ms = 4 * rtt
 
-    # Дима Лучезарный — запуск обмена и вызов TCP-процесса
+    # Дима — запуск обмена и вызов TCP-процесса
     def tcp_poll(self):
         """Тик TCP-процесса: открытие соединения, таймеры, обновление окон."""
         if not self.tcp_checkbox.isChecked() or not self.serial.is_open:
@@ -1483,12 +1483,12 @@ class ComPortApp(QMainWindow):
         del self.app_in[:MSS]
         return block, count_chars(block)
 
-    # Дима Лучезарный — обновление числа подтверждённых символов
+    # Дима — обновление числа подтверждённых символов
     def tcp_tx_done(self, chars: int):
         self.tx_count += chars
         self.status_label.setText(f'Передано символов: {self.tx_count}')
 
-    # Дима Лучезарный — возврат данных в очередь после неудачного подключения
+    # Дима — возврат данных в очередь после неудачного подключения
     def tcp_aborted(self, data: bytes, chars: int, established: bool):
         if not established:
             # Соединение не открылось: возвращаем данные и пробуем позже.

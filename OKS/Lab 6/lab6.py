@@ -28,6 +28,7 @@ from PyQt6.QtGui import QTextCursor
 # ПАРАМЕТРЫ КАДРА — СОХРАНЕНЫ ИЗ ЛР3/ЛР4
 # ============================================================
 
+# Общая часть ЛР3 и ЛР4. Именами отмечены зоны ответственности для отчёта по ЛР6.
 FRAME_FLAG = b"450502-1"
 FLAG_SIZE = len(FRAME_FLAG)
 MAX_FRAME_SIZE = 100
@@ -371,6 +372,7 @@ FLAG_FIN = 0b100
 # [0] SN, [1] AN, [2] флаги (SYN, ACK, FIN побитно), [3] длина данных.
 RES_SN, RES_AN, RES_FLAGS, RES_LEN = 0, 1, 2, 3
 
+# Влад — вероятности потери и перестановки
 TCP_LOSS_PROBABILITY = 0.10       # вариант: потеря одного случайного сегмента
 TCP_REORDERING_PROBABILITY = 0.40    # вариант: перепутывание сегментов
 TCP_FRAME_BYTES = 110             # оценка длины кадра на линии (для таймеров)
@@ -380,6 +382,7 @@ DATA_RTO_MS = 15_000              # время на ручной ввод вст
 class Segment:
     __slots__ = ('sn', 'an', 'syn', 'ack', 'fin', 'data', 'abs')
 
+    # Саша Зелень — поля сегмента TCP
     def __init__(self, sn=0, an=0, syn=False, ack=False, fin=False,
                  data=b'', abs_=0):
         self.sn = sn
@@ -390,15 +393,18 @@ class Segment:
         self.data = data
         self.abs = abs_      # абсолютный номер (от ISN) для очереди повторов
 
+    # Саша Зелень — длина сегмента в пространстве номеров
     @property
     def seq_len(self) -> int:
         return len(self.data) + int(self.syn)
 
+    # Саша Зелень — упаковка флагов в один байт
     def flags_byte(self) -> int:
         return ((FLAG_SYN if self.syn else 0)
                 | (FLAG_ACK if self.ack else 0)
                 | (FLAG_FIN if self.fin else 0))
 
+    # Саша Баяк — двоичное представление полей для журнала
     def log_text(self) -> str:
         return (f'SN={self.sn:08b},AN={self.an:08b},'
                 f'SYN={int(self.syn)},ACK={int(self.ack)},FIN={int(self.fin)}')
@@ -416,6 +422,7 @@ class TcpConnection:
     В пути не бывает больше 4 * MSS байт, поэтому сравнение однозначно.
     """
 
+    # Дима Лучезарный — начальное состояние TCP и связь с приложением
     def __init__(self, send_segment, deliver, tx_done, on_abort, note,
                  fetch_data):
         self.send_segment = send_segment   # (Segment, retransmit: bool)
@@ -435,12 +442,15 @@ class TcpConnection:
         self.last_ack = None
         self._reset_connection()
 
+    # Дима Лучезарный — сброс состояния перед новым соединением
     def _reset_connection(self):
+        # Настя — буфер передаваемых данных
         self.tx_buf = bytearray()
         self.tx_chars = 0
         self.reported_bytes = 0
         self.fin_sent = False
         self.fin_acked = False
+        # Настя — очередь повторов и буферы приёма
         self.unacked = []            # очередь повторов
         self.rx_buf = bytearray()    # буфер приёма: данные по порядку
         self.ooo = {}                # сегменты, пришедшие не по порядку
@@ -449,11 +459,13 @@ class TcpConnection:
         self.rto_at = None
         self.established = False
         self.peer_fin = False
+        # Влад — состояние очереди при перестановке
         self.pending = deque()       # оставшиеся ходы после перестановки
         self.held = None             # ждём второй сегмент с клавиатуры
         self.ahead = None            # отправлен раньше удержанного, ждём ответа
         self.my_turn = False
 
+    # Дима Лучезарный — полный сброс соединения и нумерации
     def hard_reset(self):
         self.last_ack = None
         self.state = 'CLOSED'
@@ -461,28 +473,35 @@ class TcpConnection:
         self.snd_una = self.snd_nxt = self.rcv_nxt = 0
         self._reset_connection()
 
+    # Настя — выбор тайм-аута рукопожатия или передачи данных
     @property
     def rto_ms(self):
         return DATA_RTO_MS if self.established else self.handshake_rto_ms
 
     # ---------------- значения для интерфейса ----------------
+    # Саша Зелень — номер отправляемого байта
     def sn_wire(self) -> int:
         return (self.iss + self.snd_nxt) % 256
 
+    # Саша Зелень — номер следующего ожидаемого байта
     def an_wire(self) -> int:
         return (self.irs + self.rcv_nxt) % 256
 
+    # Саша Зелень — число неподтверждённых байтов
     def outstanding(self) -> int:
         return (self.snd_nxt - self.snd_una) & 0xFF
 
+    # Настя — заполнение буфера передачи
     def tx_used(self) -> int:
         acked = max(0, min(self.snd_una - 1, len(self.tx_buf)))
         return len(self.tx_buf) - acked
 
+    # Настя — заполнение буфера приёма с учётом перестановок
     def rx_used(self) -> int:
         return len(self.rx_buf) + sum(len(d) for d, _ in self.ooo.values())
 
     # ---------------- открытие и загрузка данных ----------------
+    # Дима Лучезарный — активное открытие соединения
     def open_active(self, data: bytes, chars: int, now: float):
         """Клиент: у нас первыми появились данные — открываем соединение."""
         self.now = now
@@ -495,6 +514,7 @@ class TcpConnection:
         self.state = 'SYN_SENT'
         self._send_seq(syn=True, ack=False)
 
+    # Настя — загрузка полных сегментов из очереди приложения
     def _fill(self):
         # На каждом ходе забираем только полные сегменты текущего подсообщения.
         while len(self.tx_buf) + MSS <= TX_BUFFER_SIZE:
@@ -505,14 +525,17 @@ class TcpConnection:
             self.tx_buf.extend(data)
             self.tx_chars += chars
 
+    # Дима Лучезарный — передача хода другой стороне
     def _transmit(self, seg: Segment, retransmit: bool):
         if self.held is None:
             self.my_turn = False
         self.send_segment(seg, retransmit)
 
+    # Дима Лучезарный — отправка сегмента с учётом его номера
     def _send_seq(self, **fields):
         self._transmit(self._reserve(**fields), False)
 
+    # Саша Зелень — нумерация сегмента, Настя — очередь повторов и таймер
     def _reserve(self, syn=False, fin=False, data=b'', ack=True):
         seg = Segment(
             sn=(self.iss + self.snd_nxt) % 256,
@@ -527,11 +550,13 @@ class TcpConnection:
             self.rto_at = self.now + self.rto_ms
         return seg
 
+    # Дима Лучезарный — подтверждение при рукопожатии и закрытии
     def _send_ack(self, handshake=False):
         sn = self.iss if handshake else self.sn_wire()
         self._transmit(Segment(sn=sn, an=self.an_wire(), ack=True),
                        False)
 
+    # Настя и Саша Зелень — общий повтор по тайм-ауту и при Fast Retransmit
     def _retransmit_first(self):
         # Пока не пришёл ответ на опережающий кадр, повторяем именно его.
         old = self.ahead or self.unacked[0]
@@ -543,6 +568,7 @@ class TcpConnection:
                       fin=old.fin, data=old.data, abs_=old.abs)
         self._transmit(seg, True)
 
+    # Настя — проверка места в очереди неподтверждённых сегментов
     def _can_send_new(self) -> bool:
         if self.state in ('CLOSED', 'SYN_SENT', 'SYN_RCVD') or self.fin_sent:
             return False
@@ -550,12 +576,14 @@ class TcpConnection:
             return False
         return len(self.tx_buf) - (self.snd_nxt - 1) > 0
 
+    # Настя — выделение 16 байт, Дима Лучезарный — FIN на последнем сегменте
     def reserve_data(self):
         sent = self.snd_nxt - 1
         chunk = bytes(self.tx_buf[sent:sent + MSS])
         # FIN — признак последних данных.
         return self._reserve(data=chunk, fin=(sent + len(chunk) == TX_BUFFER_SIZE))
 
+    # Влад — выбор сегмента для перестановки и формирование очереди
     def swap_with_next(self, first):
         """При ручном вводе меняем A и B. Если готово больше, возможен D,B,C,A."""
         self.held = None
@@ -568,10 +596,12 @@ class TcpConnection:
         self.rto_at = self.now + self.rto_ms
         return self.ahead
 
+    # Дима Лучезарный — чередование передачи данных и подтверждений
     def _emit(self):
         """Сохраняем ход до ввода 16 байт. Подтверждение идёт с данными."""
         self.my_turn = True
         self._fill()
+        # Влад — отправка удержанных сегментов по одному за ход
         if self.held is not None:
             if self._can_send_new():
                 self._transmit(self.swap_with_next(self.held), False)
@@ -590,12 +620,14 @@ class TcpConnection:
             self._retransmit_first()
 
     # ---------------- таймер ----------------
+    # Настя — контроль таймера и повторная передача
     def poll(self, now: float):
         self.now = now
         if self.state == 'CLOSED':
             return
         if self.unacked and self.rto_at is not None and now >= self.rto_at:
             self.retries += 1
+            # Дима Лучезарный — прекращение неудачного рукопожатия
             if self.retries > MAX_RETRIES and not self.established:
                 self._abort()
                 return
@@ -604,10 +636,12 @@ class TcpConnection:
             self._retransmit_first()
             self.rto_at = now + self.rto_ms
             return
+        # Дима Лучезарный — ожидание данных для ответного хода
         if self.my_turn:
             self._emit()
 
     # ---------------- приём ----------------
+    # Дима Лучезарный — рукопожатие, одновременное открытие и повтор последнего ACK
     def on_segment(self, seg: Segment, now: float):
         self.now = now
         st = self.state
@@ -679,13 +713,16 @@ class TcpConnection:
             return
         self._handle(seg)
 
+    # Дима Лучезарный — проверка завершения обмена после приёма
     def _handle(self, seg: Segment):
         self._handle_inner(seg)
         self._maybe_close()
 
+    # Дима Лучезарный — обработка входящего сегмента и выбор ответа
     def _handle_inner(self, seg: Segment):
         if not seg.ack or seg.syn:
             return
+        # Влад — защита от преждевременной отправки удержанного сегмента
         if self.held is not None:
             # Удержанный сегмент ещё не выходил в порт. Повтор предыдущего
             # кадра не может его подтвердить или дать дополнительный ход.
@@ -704,6 +741,7 @@ class TcpConnection:
                 return
             self._accept(seg)
         self.ahead = None
+        # Саша Зелень — подсчёт повторных AN и запуск Fast Retransmit
         if ack_result == 'dup':
             self.dup_acks += 1
             if self.dup_acks >= DUP_ACK_THRESHOLD and self.unacked:
@@ -715,6 +753,7 @@ class TcpConnection:
         if seg.data or (self.peer_fin and not self.fin_acked):
             self._emit()
 
+    # Саша Зелень — обработка кумулятивных подтверждений
     def _process_ack(self, seg: Segment) -> str:
         delta = (seg.an - (self.iss + self.snd_una)) % 256
         outstanding = self.snd_nxt - self.snd_una
@@ -734,6 +773,7 @@ class TcpConnection:
         self._after_ack()
         return 'new'
 
+    # Дима Лучезарный — обновление счётчика символов и подтверждение FIN
     def _after_ack(self):
         if self.state == 'SYN_RCVD' and self.snd_una >= 1:
             self.state = 'ESTABLISHED'
@@ -746,6 +786,7 @@ class TcpConnection:
             self.fin_acked = True                       # FIN подтверждён
         self._refresh_state()
 
+    # Дима Лучезарный — переходы между состояниями соединения
     def _refresh_state(self):
         if self.state in ('CLOSED', 'SYN_SENT', 'SYN_RCVD'):
             return
@@ -757,6 +798,7 @@ class TcpConnection:
         else:
             self.state = 'ESTABLISHED'
 
+    # Настя — приём и восстановление порядка байтов
     def _accept(self, seg: Segment) -> bool:
         """Данные/FIN от пира. True — сегмент пришёл по порядку."""
         off = (seg.sn - (self.irs + self.rcv_nxt)) % 256
@@ -781,6 +823,7 @@ class TcpConnection:
             return False
         return False                              # старый дубликат
 
+    # Настя — добавление очередной порции данных в буфер
     def _consume(self, data: bytes, fin: bool):
         self.rx_buf.extend(data)
         self.rcv_nxt += len(data)
@@ -788,12 +831,14 @@ class TcpConnection:
             self.peer_fin = True
 
     # ---------------- завершение ----------------
+    # Дима Лучезарный — проверка условий закрытия
     def _maybe_close(self):
         """Обе стороны передали по 128 байт и подтвердили последний сегмент."""
         if self.fin_acked and self.peer_fin:
             self.last_ack = self.sn_wire(), self.an_wire()
             self._close()
 
+    # Дима Лучезарный — завершение обмена и очистка состояния
     def _close(self, deliver_rest=True):
         if deliver_rest and self.rx_buf:
             self.deliver(bytes(self.rx_buf))
@@ -801,6 +846,7 @@ class TcpConnection:
         self.snd_una = self.snd_nxt
         self._reset_connection()
 
+    # Дима Лучезарный — прерывание попытки соединения
     def _abort(self):
         data, chars = bytes(self.tx_buf), self.tx_chars
         pending = bool(self.tx_buf) and not self.reported_bytes
@@ -816,6 +862,7 @@ class TcpConnection:
 # ОСНОВНОЕ ПРИЛОЖЕНИЕ
 # ============================================================
 
+# Дима Лучезарный — подсчёт символов UTF-8 по начальным байтам
 def count_chars(data: bytes) -> int:
     # У каждого символа UTF-8 ровно один байт с префиксом, отличным от 10.
     return sum(byte & 0xC0 != 0x80 for byte in data)
@@ -858,6 +905,7 @@ class ComPortApp(QMainWindow):
         self.tcp_note = ''
         self.tcp_view_dirty = False
         self.tcp_block_until = 0
+        # Дима Лучезарный — подключение TCP-процесса к приложению
         self.tcp = TcpConnection(
             send_segment=self.tcp_send_segment,
             deliver=self.tcp_deliver,
@@ -871,6 +919,7 @@ class ComPortApp(QMainWindow):
         self.tcp_timer.timeout.connect(self.tcp_poll)
         self.init_ui()
 
+    # Саша Баяк — элементы управления TCP и журнал сегментов
     def init_ui(self):
         self.setWindowTitle("COM-порт Мессенджер_6")
         self.resize(560, 480)
@@ -903,6 +952,7 @@ class ComPortApp(QMainWindow):
         self.csma_checkbox.setToolTip("Эмуляция доступа к моноканалу")
         self.csma_checkbox.setAutoFillBackground(True)
 
+        # Саша Баяк — переключатели TCP и недетерминированности СПД
         # ЛР6: разрешение/запрещение TCP и эмуляции недетерминированности СПД.
         self.tcp_checkbox = QCheckBox("TCP (Fast Retransmit)")
         self.tcp_checkbox.setChecked(False)
@@ -954,6 +1004,7 @@ class ComPortApp(QMainWindow):
         status_layout.addWidget(self.frame_state)
 
         # Информация о соединении в динамике (видна только при включённом TCP).
+        # Саша Баяк — отдельная область вывода сегментов
         self.tcp_seg_caption = QLabel("Сегменты (SN,AN,SYN,ACK,FIN):")
         self.tcp_seg_view = QTextEdit()
         self.tcp_seg_view.setReadOnly(True)
@@ -1073,6 +1124,7 @@ class ComPortApp(QMainWindow):
     # ПЕРЕДАЧА ДАННЫХ (ЛР3/ЛР4)
     # ========================================================
 
+    # Дима Лучезарный — обработка ввода в режиме TCP
     def send_data(self, char: str):
         if not self.serial.is_open:
             self.show_error('Сначала выберите COM-порт.')
@@ -1349,6 +1401,7 @@ class ComPortApp(QMainWindow):
     # ЛР6: TCP — ИНТЕРФЕЙС, БУФЕРЫ, ЭМУЛЯЦИЯ СПД
     # ========================================================
 
+    # Саша Баяк — переключение режима и взаимная блокировка флажков
     def on_tcp_toggled(self, enabled: bool):
         # TCP включён: эмуляция ошибок и CSMA/CD (ЛР3, ЛР4) запрещены.
         if enabled:
@@ -1374,6 +1427,7 @@ class ComPortApp(QMainWindow):
                 "Контрольная_сумма FCS"
             )
 
+    # Дима Лучезарный — сброс соединения и очереди при смене режима
     def tcp_full_reset(self):
         self.tcp.hard_reset()
         self.rx_decoder.reset()
@@ -1384,15 +1438,18 @@ class ComPortApp(QMainWindow):
         self.tcp_view_dirty = True
         self.tcp_block_until = 0
 
+    # Саша Баяк — сохранение сообщения о событии TCP
     def tcp_set_note(self, text: str):
         self.tcp_note = text
 
+    # Настя — расчёт тайм-аута рукопожатия по скорости порта
     def tcp_timing(self):
         # Скорость порта определяет только тайм-аут рукопожатия.
         frame_ms = self.wire_time_ms(TCP_FRAME_BYTES)
         rtt = 2 * frame_ms + 100
         self.tcp.handshake_rto_ms = 4 * rtt
 
+    # Дима Лучезарный — запуск обмена и вызов TCP-процесса
     def tcp_poll(self):
         """Тик TCP-процесса: открытие соединения, таймеры, обновление окон."""
         if not self.tcp_checkbox.isChecked() or not self.serial.is_open:
@@ -1401,6 +1458,7 @@ class ComPortApp(QMainWindow):
             now = time.monotonic() * 1000
             self.tcp_timing()
             tcp = self.tcp
+            # Влад — освобождение удержанного сегмента при отключении эмуляции
             if tcp.held is not None and not self.nondet_checkbox.isChecked():
                 # Отключение эмуляции сразу освобождает одиночный сегмент.
                 seg, tcp.held = tcp.held, None
@@ -1416,6 +1474,7 @@ class ComPortApp(QMainWindow):
             self.show_error(f'Ошибка TCP: {exc}')
         self.refresh_tcp_views()
 
+    # Настя — извлечение 16 байт из очереди приложения
     def tcp_fetch(self):
         """Забираем один готовый сегмент из очереди приложения."""
         if len(self.app_in) < MSS:
@@ -1424,16 +1483,19 @@ class ComPortApp(QMainWindow):
         del self.app_in[:MSS]
         return block, count_chars(block)
 
+    # Дима Лучезарный — обновление числа подтверждённых символов
     def tcp_tx_done(self, chars: int):
         self.tx_count += chars
         self.status_label.setText(f'Передано символов: {self.tx_count}')
 
+    # Дима Лучезарный — возврат данных в очередь после неудачного подключения
     def tcp_aborted(self, data: bytes, chars: int, established: bool):
         if not established:
             # Соединение не открылось: возвращаем данные и пробуем позже.
             self.app_in[:0] = data
             self.tcp_block_until = time.monotonic() * 1000 + 3000
 
+    # Настя — вывод принятых по порядку данных
     def tcp_deliver(self, data: bytes):
         text = self.rx_decoder.decode(data, final=False)
         if text:
@@ -1441,11 +1503,13 @@ class ComPortApp(QMainWindow):
             self.output_field.insertPlainText(text)
             self.output_field.ensureCursorVisible()
 
+    # Влад — вызов эмулятора после формирования кадра
     def tcp_send_segment(self, seg, retransmit: bool):
         """Сегмент -> кадр -> FCS -> стаффинг -> эмуляция СПД -> порт."""
         body, wire = self.encode_segment(seg)
         self.emulate_channel_and_transmit(seg, body, wire, retransmit)
 
+    # Саша Зелень — запись заголовка TCP в резервные байты кадра
     @staticmethod
     def encode_segment(seg):
         frame = Frame(seg.data)
@@ -1456,6 +1520,7 @@ class ComPortApp(QMainWindow):
         stuffed_bits, _ = bit_stuff_with_map(bytes_to_bits(body))
         return body, FRAME_FLAG + bits_to_bytes(stuffed_bits)
 
+    # Влад — эмуляция перестановки перед отправкой в порт
     def emulate_channel_and_transmit(self, seg, body, wire, retransmit):
         """Перестановка перед записью в COM. За ход уходит только один кадр."""
         tcp = self.tcp
@@ -1472,12 +1537,15 @@ class ComPortApp(QMainWindow):
         if tcp.ahead is seg:
             self.tcp_note = f'СПД: перестановка SN={tcp.pending[-1].sn:08b} и {seg.sn:08b}'
 
+        # Настя — управление таймером при отключённой эмуляции
         # На исправном канале пауза до ответа может быть любой длины.
         # При включённой эмуляции потерь сохраняем таймер восстановления.
         if seg.data and not enabled:
             tcp.rto_at = None
+        # Саша Баяк — запись сегмента и кадра в журнал
         self.seg_log.append(seg.log_text())
         self.add_tcp_frame_line(body)
+        # Влад — проверка потери и запись кадра в COM-порт
         if enabled and random.random() < TCP_LOSS_PROBABILITY:
             self.tcp_note = f'СПД: потеря SN={seg.sn:08b}'
             return
@@ -1486,6 +1554,7 @@ class ComPortApp(QMainWindow):
         except Exception as exc:
             self.show_error(f'Ошибка передачи: {exc}')
 
+    # Саша Баяк — формирование строки кадра
     def add_tcp_frame_line(self, body: bytes):
         fields = [
             bits_html(FLAG_BITS),
@@ -1499,6 +1568,7 @@ class ComPortApp(QMainWindow):
         del self.tcp_frame_lines[:-60]
         self.tcp_view_dirty = True
 
+    # Саша Баяк — обновление журнала сегментов и окна кадров
     def refresh_tcp_views(self):
         if self.tcp_view_dirty:
             self.tcp_view_dirty = False
@@ -1539,6 +1609,7 @@ class ComPortApp(QMainWindow):
         self.receive_frame_bytes(self.rx_wire[:end])
         del self.rx_wire[:end]
 
+    # Саша Зелень — разбор заголовка TCP после проверки FCS
     def tcp_on_frame(self, corrected_data: bytes, reserved: bytes):
         """Кадр разобран (FCS проверен) -> заголовок TCP -> TCP-процесс."""
         sn, an = reserved[RES_SN], reserved[RES_AN]

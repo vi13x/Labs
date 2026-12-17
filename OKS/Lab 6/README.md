@@ -22,7 +22,7 @@
 
 - В `TcpConnection._reset_connection` показать буферы `tx_buf`, `rx_buf`, очередь неподтверждённых сегментов `unacked` и словарь `ooo` для сегментов, пришедших вне очереди.
 - В `ComPortApp.tcp_fetch`, `TcpConnection._fill` и `TcpConnection.reserve_data` разобрать загрузку и выделение порций по 16 байт. В `TcpConnection._accept` и `TcpConnection._consume` показать, как приёмник восстанавливает порядок байтов и передаёт собранные данные в `ComPortApp.tcp_deliver`.
-- В `ComPortApp.tcp_timing` и `TcpConnection.poll` показать расчёт таймаута и повтор при эмуляции потерь. При отключённой эмуляции `ComPortApp.emulate_channel_and_transmit` снимает таймер данных на время ожидания ввода.
+- В `ComPortApp.tcp_timing` показать расчёт таймаута рукопожатия по скорости порта. После установления соединения `TcpConnection.rto_ms` возвращает 15 секунд для ожидания встречных данных. При включённой эмуляции `TcpConnection.poll` повторяет неподтверждённый сегмент по истечении этого времени. Fast Retransmit может сработать раньше по трём повторным AN. При отключённой эмуляции `ComPortApp.emulate_channel_and_transmit` снимает таймер данных на время ожидания ввода.
 
 ### Влад
 

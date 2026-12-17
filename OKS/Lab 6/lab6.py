@@ -374,6 +374,7 @@ RES_SN, RES_AN, RES_FLAGS, RES_LEN = 0, 1, 2, 3
 TCP_LOSS_PROBABILITY = 0.10       # вариант: потеря одного случайного сегмента
 TCP_REORDER_PROBABILITY = 0.40    # вариант: перепутывание сегментов
 TCP_FRAME_BYTES = 110             # оценка длины кадра на линии (для таймеров)
+DATA_RTO_MS = 15_000              # время на ручной ввод встречных данных
 
 
 class Segment:
@@ -423,7 +424,7 @@ class TcpConnection:
         self.on_abort = on_abort           # (data, chars, established)
         self.note = note                   # (str) -> событие для интерфейса
         self.fetch_data = fetch_data       # () -> (bytes, chars) | None
-        self.rto_ms = 1300
+        self.handshake_rto_ms = 1300
         self.now = 0
         self.state = 'CLOSED'
         self.iss = 0
@@ -460,8 +461,9 @@ class TcpConnection:
         self.snd_una = self.snd_nxt = self.rcv_nxt = 0
         self._reset_connection()
 
-    def set_timing(self, rto_ms):
-        self.rto_ms = rto_ms
+    @property
+    def rto_ms(self):
+        return DATA_RTO_MS if self.established else self.handshake_rto_ms
 
     # ---------------- значения для интерфейса ----------------
     def sn_wire(self) -> int:
@@ -1386,10 +1388,10 @@ class ComPortApp(QMainWindow):
         self.tcp_note = text
 
     def tcp_timing(self):
-        # Таймеры привязаны к скорости порта: кадр ~110 байт на линии.
+        # Скорость порта определяет только тайм-аут рукопожатия.
         frame_ms = self.wire_time_ms(TCP_FRAME_BYTES)
         rtt = 2 * frame_ms + 100
-        self.tcp.set_timing(rto_ms=4 * rtt)
+        self.tcp.handshake_rto_ms = 4 * rtt
 
     def tcp_poll(self):
         """Тик TCP-процесса: открытие соединения, таймеры, обновление окон."""

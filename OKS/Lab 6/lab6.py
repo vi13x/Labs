@@ -18,7 +18,7 @@ import serial.tools.list_ports
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QGridLayout, QVBoxLayout,
     QHBoxLayout, QLabel, QComboBox, QTextEdit,
-    QMessageBox, QGroupBox, QCheckBox
+    QMessageBox, QGroupBox, QCheckBox, QMenu
 )
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QTextCursor
@@ -432,6 +432,7 @@ class TcpConnection:
         self.note = note                   # (str) -> событие для интерфейса
         self.fetch_data = fetch_data       # () -> (bytes, chars) | None
         self.handshake_rto_ms = 1300
+        self.channel_rng = random
         self.now = 0
         self.state = 'CLOSED'
         self.iss = 0
@@ -588,7 +589,7 @@ class TcpConnection:
         """При ручном вводе меняем A и B. Если готово больше, возможен D,B,C,A."""
         self.held = None
         available = (len(self.tx_buf) - (self.snd_nxt - 1)) // MSS
-        distance = random.randint(1, min(available, MAX_FLIGHT_SEGMENTS - 1))
+        distance = self.channel_rng.randint(1, min(available, MAX_FLIGHT_SEGMENTS - 1))
         batch = [self.reserve_data() for _ in range(distance)]
         self.ahead = batch.pop()
         self.pending.extend(batch)
@@ -929,6 +930,39 @@ class ComPortApp(QMainWindow):
         self.tcp_timer.setInterval(20)
         self.tcp_timer.timeout.connect(self.tcp_poll)
         self.init_ui()
+        self.base_title = self.windowTitle()
+        self.demo_seed = None
+        self.nondet_checkbox.setToolTip("Правая кнопка мыши — выбор сценария проверки")
+        self.nondet_checkbox.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.nondet_checkbox.customContextMenuRequested.connect(self.channel_menu)
+        self.nondet_checkbox.toggled.connect(self.channel_toggle)
+
+    def channel_toggle(self, enabled):
+        if not enabled and self.demo_seed is not None:
+            self.set_channel_mode(None)
+
+    # Влад — воспроизводимая проверка канала в том же приложении.
+    def channel_menu(self, pos):
+        menu = QMenu(self)
+        for label, seed in (("Случайный режим", None), ("Демо потери", 37),
+                            ("Демо перестановки", 3)):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.demo_seed == seed)
+            action.setEnabled(seed is None or self.tcp.state == 'CLOSED')
+            action.triggered.connect(lambda checked, s=seed: self.set_channel_mode(s))
+        menu.exec(self.nondet_checkbox.mapToGlobal(pos))
+        menu.deleteLater()
+
+    def set_channel_mode(self, seed):
+        self.demo_seed = seed
+        self.tcp.channel_rng = random if seed is None else random.Random(seed)
+        if seed is None:
+            self.setWindowTitle(self.base_title)
+        else:
+            self.nondet_checkbox.setChecked(True)
+            self.demo_title = f'ДЕМО {"потери" if seed == 37 else "перестановки"} (seed {seed})'
+            self.setWindowTitle(self.demo_title)
 
     # Саша Баяк — элементы управления TCP и журнал сегментов
     def init_ui(self):
@@ -1441,6 +1475,8 @@ class ComPortApp(QMainWindow):
     # Дима — сброс соединения и очереди при смене режима
     def tcp_full_reset(self):
         self.tcp.hard_reset()
+        if hasattr(self, 'base_title'):
+            self.set_channel_mode(None)
         self.rx_decoder.reset()
         self.app_in.clear()
         self.seg_log.clear()
@@ -1452,6 +1488,8 @@ class ComPortApp(QMainWindow):
     # Саша Баяк — сохранение сообщения о событии TCP
     def tcp_set_note(self, text: str):
         self.tcp_note = text
+        if self.demo_seed is not None and text.startswith('Fast Retransmit'):
+            self.setWindowTitle(f'{self.demo_title} — {text}')
 
     # Настя — расчёт тайм-аута рукопожатия по скорости порта
     def tcp_timing(self):
@@ -1536,8 +1574,14 @@ class ComPortApp(QMainWindow):
         """Перестановка перед записью в COM. За ход уходит только один кадр."""
         tcp = self.tcp
         enabled = self.nondet_checkbox.isChecked()
+        if self.demo_seed is not None:
+            # В демо рукопожатие и первые 16 байт проходят без помех.
+            if seg.syn:
+                self.set_channel_mode(self.demo_seed)
+            enabled = enabled and bool(seg.data) and seg.abs > 1
+        rng = tcp.channel_rng
         if (enabled and seg.data and not seg.fin and not retransmit
-                and len(tcp.unacked) == 1 and random.random() < TCP_REORDERING_PROBABILITY):
+                and len(tcp.unacked) == 1 and rng.random() < TCP_REORDERING_PROBABILITY):
             if not tcp._can_send_new():
                 tcp.held = seg
                 tcp.my_turn = True
@@ -1557,7 +1601,7 @@ class ComPortApp(QMainWindow):
         self.seg_log.append(seg.log_text())
         self.add_tcp_frame_line(body)
         # Влад — проверка потери и запись кадра в COM-порт
-        if enabled and random.random() < TCP_LOSS_PROBABILITY:
+        if enabled and rng.random() < TCP_LOSS_PROBABILITY:
             self.tcp_note = f'СПД: потеря SN={seg.sn:08b}'
             tcp.on_channel_drop(seg, retransmit)
             return

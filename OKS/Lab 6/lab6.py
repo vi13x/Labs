@@ -449,6 +449,8 @@ class TcpConnection:
         self.established = False
         self.peer_fin = False
         self.pending = deque()       # оставшиеся ходы после перестановки
+        self.held = None             # ждём второй сегмент с клавиатуры
+        self.ahead = None            # отправлен раньше удержанного, ждём ответа
         self.my_turn = False
 
     def hard_reset(self):
@@ -502,7 +504,8 @@ class TcpConnection:
             self.tx_chars += chars
 
     def _transmit(self, seg: Segment, retransmit: bool):
-        self.my_turn = False
+        if self.held is None:
+            self.my_turn = False
         self.send_segment(seg, retransmit)
 
     def _send_seq(self, **fields):
@@ -528,7 +531,8 @@ class TcpConnection:
                        False)
 
     def _retransmit_first(self):
-        old = self.unacked[0]
+        # Пока не пришёл ответ на опережающий кадр, повторяем именно его.
+        old = self.ahead or self.unacked[0]
         if old in self.pending:
             self.pending.remove(old)
         syn_only = self.state == 'SYN_SENT'
@@ -550,10 +554,26 @@ class TcpConnection:
         # FIN — признак последних данных.
         return self._reserve(data=chunk, fin=(sent + len(chunk) == TX_BUFFER_SIZE))
 
+    def swap_with_next(self, first):
+        """При ручном вводе меняем A и B. Если готово больше, возможен D,B,C,A."""
+        self.held = None
+        available = (len(self.tx_buf) - (self.snd_nxt - 1)) // MSS
+        distance = random.randint(1, min(available, MAX_FLIGHT_SEGMENTS - 1))
+        batch = [self.reserve_data() for _ in range(distance)]
+        self.ahead = batch.pop()
+        self.pending.extend(batch)
+        self.pending.append(first)
+        self.rto_at = self.now + self.rto_ms
+        return self.ahead
+
     def _emit(self):
         """Сохраняем ход до ввода 16 байт. Подтверждение идёт с данными."""
         self.my_turn = True
         self._fill()
+        if self.held is not None:
+            if self._can_send_new():
+                self._transmit(self.swap_with_next(self.held), False)
+            return
         while self.pending and self.pending[0].abs < self.snd_una:
             self.pending.popleft()
         if self.pending:
@@ -578,7 +598,7 @@ class TcpConnection:
                 self._abort()
                 return
             self.dup_acks = 0
-            self.note(f'Таймаут: повтор SN={self.unacked[0].sn:08b}')
+            self.note(f'Таймаут: повтор SN={(self.ahead or self.unacked[0]).sn:08b}')
             self._retransmit_first()
             self.rto_at = now + self.rto_ms
             return
@@ -664,6 +684,10 @@ class TcpConnection:
     def _handle_inner(self, seg: Segment):
         if not seg.ack or seg.syn:
             return
+        if self.held is not None:
+            # Удержанный сегмент ещё не выходил в порт. Повтор предыдущего
+            # кадра не может его подтвердить или дать дополнительный ход.
+            return
         ack_result = self._process_ack(seg)
         if seg.data:
             off = (seg.sn - self.an_wire()) % 256
@@ -677,6 +701,7 @@ class TcpConnection:
                     self._send_ack()
                 return
             self._accept(seg)
+        self.ahead = None
         if ack_result == 'dup':
             self.dup_acks += 1
             if self.dup_acks >= DUP_ACK_THRESHOLD and self.unacked:
@@ -1374,6 +1399,10 @@ class ComPortApp(QMainWindow):
             now = time.monotonic() * 1000
             self.tcp_timing()
             tcp = self.tcp
+            if tcp.held is not None and not self.nondet_checkbox.isChecked():
+                # Отключение эмуляции сразу освобождает одиночный сегмент.
+                seg, tcp.held = tcp.held, None
+                tcp._transmit(seg, False)
             if (len(self.app_in) >= MSS and tcp.state == 'CLOSED'
                     and now >= self.tcp_block_until):
                 # Первым данные появились у нас — мы клиент, открываем соединение.
@@ -1429,19 +1458,17 @@ class ComPortApp(QMainWindow):
         """Перестановка перед записью в COM. За ход уходит только один кадр."""
         tcp = self.tcp
         enabled = self.nondet_checkbox.isChecked()
-        if (enabled and seg.data and not retransmit and len(tcp.unacked) == 1
-                and tcp._can_send_new() and random.random() < TCP_REORDER_PROBABILITY):
-            # Вместо A выпускаем, например, D. На следующих ходах идут B,C,A.
-            # При трёх дубликатах ACK повтор A заменит его отложенный экземпляр.
-            available = ceil((len(tcp.tx_buf) - (tcp.snd_nxt - 1)) / MSS)
-            distance = random.randint(1, min(available, MAX_FLIGHT_SEGMENTS - 1))
-            batch = [tcp.reserve_data() for _ in range(distance)]
-            other = batch.pop()
-            tcp.pending.extend(batch)
-            tcp.pending.append(seg)
-            self.tcp_note = f'СПД: перестановка SN={seg.sn:08b} и {other.sn:08b}'
-            seg = other
+        if (enabled and seg.data and not seg.fin and not retransmit
+                and len(tcp.unacked) == 1 and random.random() < TCP_REORDER_PROBABILITY):
+            if not tcp._can_send_new():
+                tcp.held = seg
+                tcp.my_turn = True
+                tcp.rto_at = None
+                return
+            seg = tcp.swap_with_next(seg)
             body, wire = self.encode_segment(seg)
+        if tcp.ahead is seg:
+            self.tcp_note = f'СПД: перестановка SN={tcp.pending[-1].sn:08b} и {seg.sn:08b}'
 
         # На исправном канале пауза до ответа может быть любой длины.
         # При включённой эмуляции потерь сохраняем таймер восстановления.

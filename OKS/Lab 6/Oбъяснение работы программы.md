@@ -194,7 +194,7 @@ if random.random() < TCP_LOSS_PROBABILITY:      # 0.10
     position = random.randrange(len(self.tx_queue))
     del self.tx_queue[position]
 
-if len(self.tx_queue) >= 2 and random.random() < TCP_REORDER_PROBABILITY:  # 0.40
+if len(self.tx_queue) >= 2 and random.random() < TCP_REORDERING_PROBABILITY:  # 0.40
     first, second = random.sample(range(len(self.tx_queue)), 2)
     self.tx_queue[first], self.tx_queue[second] = (
         self.tx_queue[second], self.tx_queue[first]

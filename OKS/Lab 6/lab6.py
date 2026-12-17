@@ -372,7 +372,7 @@ FLAG_FIN = 0b100
 RES_SN, RES_AN, RES_FLAGS, RES_LEN = 0, 1, 2, 3
 
 TCP_LOSS_PROBABILITY = 0.10       # вариант: потеря одного случайного сегмента
-TCP_REORDER_PROBABILITY = 0.40    # вариант: перепутывание сегментов
+TCP_REORDERING_PROBABILITY = 0.40    # вариант: перепутывание сегментов
 TCP_FRAME_BYTES = 110             # оценка длины кадра на линии (для таймеров)
 DATA_RTO_MS = 15_000              # время на ручной ввод встречных данных
 
@@ -1461,7 +1461,7 @@ class ComPortApp(QMainWindow):
         tcp = self.tcp
         enabled = self.nondet_checkbox.isChecked()
         if (enabled and seg.data and not seg.fin and not retransmit
-                and len(tcp.unacked) == 1 and random.random() < TCP_REORDER_PROBABILITY):
+                and len(tcp.unacked) == 1 and random.random() < TCP_REORDERING_PROBABILITY):
             if not tcp._can_send_new():
                 tcp.held = seg
                 tcp.my_turn = True

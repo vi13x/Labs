@@ -423,7 +423,8 @@ class TcpConnection:
         self.on_abort = on_abort           # (data, chars, established)
         self.note = note                   # (str) -> событие для интерфейса
         self.fetch_data = fetch_data       # () -> (bytes, chars) | None
-        self.rto_ms = 1300
+        self.handshake_ms = 1300
+        self.data_ms = 15000
         self.now = 0
         self.state = 'CLOSED'
         self.iss = 0
@@ -442,6 +443,7 @@ class TcpConnection:
         self.fin_acked = False
         self.unacked = []            # очередь повторов
         self.rx_buf = bytearray()    # буфер приёма: данные по порядку
+        self.delay_slot = None  # первый сегмент пары до встречного ответа
         self.ooo = {}                # сегменты, пришедшие не по порядку
         self.dup_acks = 0
         self.retries = 0
@@ -457,8 +459,9 @@ class TcpConnection:
         self.snd_una = self.snd_nxt = self.rcv_nxt = 0
         self._reset_connection()
 
-    def set_timing(self, rto_ms):
-        self.rto_ms = rto_ms
+    @property
+    def rto_ms(self):
+        return self.data_ms if self.established else self.handshake_ms
 
     # ---------------- значения для интерфейса ----------------
     def sn_wire(self) -> int:
@@ -530,6 +533,8 @@ class TcpConnection:
 
     def _retransmit_first(self):
         old = self.unacked[0]
+        if self.delay_slot is old:
+            self.delay_slot = None
         syn_only = self.state == 'SYN_SENT'
         seg = Segment(sn=old.sn, an=0 if syn_only else self.an_wire(),
                       syn=old.syn, ack=not syn_only,
@@ -553,16 +558,21 @@ class TcpConnection:
         # FIN — признак последних данных.
         return self._reserve(data=chunk, fin=(sent + len(chunk) == TX_BUFFER_SIZE))
 
-    def _emit(self):
+    def _emit(self, need_reply=True):
         """Сохраняем ход до накопления 128 байт. Подтверждение идёт с данными."""
         self.my_turn = True
         self._fill()
-        if self._can_send_new():
+        if self.delay_slot is not None:
+            held, self.delay_slot = self.delay_slot, None
+            held.an = self.an_wire()
+            self._transmit(held, False)
+        elif self._can_send_new():
             self._transmit(self.reserve_data(), False)
-        elif self.fin_sent and (self.peer_fin or self.fin_acked):
+        elif self.fin_acked and need_reply:
             self._send_ack()
-        elif self.unacked and (self.fin_sent or len(self.unacked) >= MAX_FLIGHT_SEGMENTS):
-            self._retransmit_first()
+        elif self.fin_sent or len(self.unacked) >= MAX_FLIGHT_SEGMENTS:
+            # При нехватке дубликатов повтор разрешает только таймер.
+            self.my_turn = False
 
     # ---------------- таймер ----------------
     def poll(self, now: float):
@@ -575,7 +585,7 @@ class TcpConnection:
                 self._abort()
                 return
             self.dup_acks = 0
-            self.note(f'Таймаут: повтор SN={self.unacked[0].sn:08b}')
+            self.note(f'Таймаут: повтор SN={self.unacked[0].sn}')
             self._retransmit_first()
             self.rto_at = now + self.rto_ms
             return
@@ -668,8 +678,6 @@ class TcpConnection:
                 # Повтор из-за таймаута у отправителя не меняет очередь ходов.
                 if ack_result == 'new' and not self.fin_acked:
                     self._emit()
-                elif self.unacked and not self.my_turn:
-                    self._retransmit_first()
                 elif self.fin_acked:
                     self._send_ack()
                 return
@@ -678,12 +686,12 @@ class TcpConnection:
             self.dup_acks += 1
             if self.dup_acks >= DUP_ACK_THRESHOLD and self.unacked:
                 self.dup_acks = 0
-                self.note(f'Fast Retransmit: повтор SN={self.unacked[0].sn:08b}')
+                self.note(f'Fast Retransmit: повтор SN={self.unacked[0].sn}')
                 self._retransmit_first()
                 self.rto_at = self.now + self.rto_ms
                 return
         if seg.data or (self.peer_fin and not self.fin_acked):
-            self._emit()
+            self._emit(need_reply=bool(seg.data))
 
     def _process_ack(self, seg: Segment) -> str:
         delta = (seg.an - (self.iss + self.snd_una)) % 256
@@ -828,8 +836,6 @@ class ComPortApp(QMainWindow):
         self.tcp_note = ''
         self.tcp_view_dirty = False
         self.tcp_block_until = 0
-        # Доп. буфер перепутывания: один задержанный сегмент вместе с его кадром.
-        self.delay_slot = None         # (сегмент, тело кадра, байты кадра)
         self.tcp = TcpConnection(
             send_segment=self.tcp_send_segment,
             deliver=self.tcp_deliver,
@@ -1352,7 +1358,6 @@ class ComPortApp(QMainWindow):
         self.app_in.clear()
         self.seg_log.clear()
         self.tcp_frame_lines.clear()
-        self.delay_slot = None
         self.tcp_note = ''
         self.tcp_view_dirty = True
         self.tcp_block_until = 0
@@ -1364,7 +1369,9 @@ class ComPortApp(QMainWindow):
         # Таймеры привязаны к скорости порта: кадр ~110 байт на линии.
         frame_ms = self.wire_time_ms(TCP_FRAME_BYTES)
         rtt = 2 * frame_ms + 100
-        self.tcp.set_timing(rto_ms=4 * rtt)
+        self.tcp.handshake_ms = 4 * rtt
+        # До трёх встречных ответов плюс запас на ввод и обработку.
+        self.tcp.data_ms = max(15_000, (DUP_ACK_THRESHOLD + 2) * rtt)
 
     def tcp_poll(self):
         """Тик TCP-процесса: открытие соединения, таймеры, обновление окон."""
@@ -1426,59 +1433,38 @@ class ComPortApp(QMainWindow):
         return body, FRAME_FLAG + bits_to_bytes(stuffed_bits)
 
     def emulate_channel_and_transmit(self, seg, body, wire, retransmit):
-        """Недетерминированность СПД: вмешивается перед самой записью в COM.
-
-        Для каждого сегмента один раз разыгрывается ветка:
-          потеря (10%)  — в канал ничего не пишется, сегмент остаётся в
-                          очереди повторов TCP и будет повторён;
-          перепутывание (40%) — сегмент кладётся в доп. буфер delay_slot,
-                          TCP выдаёт следующий сегмент, он уходит первым,
-                          затем сразу уходит задержанный;
-          обычная отправка (остальные 50%).
-        """
+        """Влад — одна запись в порт за ход, потери до записи в порт."""
         tcp = self.tcp
         enabled = self.nondet_checkbox.isChecked()
-        # На исправном канале пауза до ответа может быть любой длины.
-        # При включённой эмуляции потерь сохраняем таймер восстановления.
-        if seg.data and not enabled:
-            tcp.rto_at = None
-
         branch = random.random() if enabled else 1.0
-        if branch < TCP_LOSS_PROBABILITY:
-            self.channel_write(seg, body, None)
-            self.tcp_note = f'СПД: потеря SN={seg.sn:08b}'
-            return
-
-        if (branch < TCP_LOSS_PROBABILITY + TCP_REORDER_PROBABILITY
-                and seg.data and not retransmit):
+        lost = branch < TCP_LOSS_PROBABILITY
+        if (not lost and branch < TCP_LOSS_PROBABILITY + TCP_REORDER_PROBABILITY
+                and seg.data and not retransmit and len(tcp.unacked) == 1):
             following = tcp.next_segment()
             if following is not None:
-                self.delay_slot = (seg, body, wire)       # задержали
-                self.tcp_note = (f'СПД: перепутаны SN={seg.sn:08b} '
-                                 f'и SN={following.sn:08b}')
-                next_body, next_wire = self.encode_segment(following)
-                # Следующий сегмент тоже проходит проверку на потерю.
-                if random.random() < TCP_LOSS_PROBABILITY:
-                    self.channel_write(following, next_body, None)
-                else:
-                    self.channel_write(following, next_body, next_wire)
-                held_seg, held_body, held_wire = self.delay_slot
-                self.delay_slot = None
-                self.channel_write(held_seg, held_body, held_wire)
-                return
+                tcp.delay_slot = seg
+                seg = following
+                body, wire = self.encode_segment(seg)
+                lost = random.random() < TCP_LOSS_PROBABILITY
 
+        if lost:
+            # В порт ничего не ушло. Сохраняем номер в unacked и используем
+            # этот же ход для следующего кадра, не создавая фиктивных ACK.
+            if seg.data and not retransmit and (tcp.delay_slot or tcp._can_send_new()):
+                tcp.my_turn = True
+            self.channel_write(seg, body, None)
+            return
         self.channel_write(seg, body, wire)
 
     def channel_write(self, seg, body, wire):
-        """Сегмент попадает в список окна; байты уходят в порт, если есть wire."""
+        if wire is not None:
+            try:
+                self.write_bytes(wire)
+            except Exception as exc:
+                self.show_error(f'Ошибка передачи: {exc}')
+                return
         self.seg_log.append(seg.log_text())
         self.add_tcp_frame_line(body)
-        if wire is None:
-            return
-        try:
-            self.write_bytes(wire)
-        except Exception as exc:
-            self.show_error(f'Ошибка передачи: {exc}')
 
     def add_tcp_frame_line(self, body: bytes):
         fields = [
